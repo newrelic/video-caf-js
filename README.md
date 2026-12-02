@@ -436,6 +436,51 @@ If the issue has been confirmed as a bug or is a feature request, please file a 
 
 ## Contribute
 
+## Verifying release integrity
+
+Every release attaches an `integrity-manifest.json` to its [GitHub Release](https://github.com/newrelic/video-caf-js/releases) page containing SHA-384 and SHA-256 digests of the published CDN files.
+
+### Browser SRI (Subresource Integrity)
+
+Use the `sha384` value from the manifest as the `integrity` attribute when loading the script from the CDN:
+
+```html
+<script
+  src="https://download.newrelic.com/media-agents/browser/caf/newrelic-video-caf.X.Y.Z.min.js"
+  integrity="sha384-<value from integrity-manifest.json>"
+  crossorigin="anonymous">
+</script>
+```
+
+### Manual hash verification
+
+```bash
+VERSION="X.Y.Z"
+
+# Download the file and manifest
+curl -O https://download.newrelic.com/media-agents/browser/caf/newrelic-video-caf-${VERSION}.min.js
+curl -L -O https://github.com/newrelic/video-caf-js/releases/download/v${VERSION}/integrity-manifest.json
+
+# Verify SHA-384 matches the manifest
+EXPECTED=$(jq -r --arg v "newrelic-video-caf.${VERSION}.min.js" '.files[$v].sha384' integrity-manifest.json | sed 's/^sha384-//')
+ACTUAL=$(openssl dgst -sha384 -binary newrelic-video-caf-${VERSION}.min.js | openssl base64 -A)
+[ "$EXPECTED" = "$ACTUAL" ] && echo "✓ Integrity verified" || echo "✗ MISMATCH — file may be tampered"
+```
+
+### Sigstore attestation
+
+For releases published via GitHub Actions, verify the build provenance using the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify newrelic-video-caf.X.Y.Z.min.js --repo newrelic/video-caf-js
+```
+
+This confirms the file was built by the official release workflow and has not been tampered with after publishing.
+
+---
+
+## Contribute
+
 We encourage your contributions to improve the New Relic CAF Tracker! Keep in mind that when you submit your pull request, you'll need to sign the CLA via the click-through using CLA-Assistant. You only have to sign the CLA one time per project.
 
 If you have any questions, or to execute our corporate CLA (which is required if your contribution is on behalf of a company), drop us an email at opensource@newrelic.com.
