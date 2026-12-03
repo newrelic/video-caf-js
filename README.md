@@ -472,8 +472,12 @@ ACTUAL=$(openssl dgst -sha384 -binary newrelic-video-caf-${VERSION}.min.js | ope
 For releases published via GitHub Actions, verify the build provenance using the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify newrelic-video-caf.X.Y.Z.min.js --repo newrelic/video-caf-js
+gh attestation verify newrelic-video-caf.X.Y.Z.min.js \
+  --repo newrelic/video-caf-js \
+  --signer-workflow newrelic/video-core-js/.github/workflows/npm-publish.yml
 ```
+
+The `--signer-workflow` flag is required because the attestation is created by the shared `npm-publish.yml` workflow in `video-core-js`, not by a workflow in this repository.
 
 This confirms the file was built by the official release workflow and has not been tampered with after publishing.
 
