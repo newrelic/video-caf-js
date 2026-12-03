@@ -1,3 +1,8 @@
+## [5.1.0](https://github.com/newrelic/video-caf-js/compare/v5.0.1...v5.1.0) (2026-12-03)
+
+- **New feature: Google IMA DAI ad tracking for CAF**
+- **Bug fix: report liveness from the receiver's live seekable range**
+
 ## [5.0.1](https://github.com/newrelic/video-caf-js/compare/v5.0.0...v5.0.1) (2026-10-30)
 
 ### Improvements
