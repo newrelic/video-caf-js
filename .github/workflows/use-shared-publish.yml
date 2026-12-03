@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-and-publish:
-    uses: newrelic/video-core-js/.github/workflows/npm-publish.yml@3114a5f583b86dd32f287487d8f935d098f800ad # master
+    uses: newrelic/video-core-js/.github/workflows/npm-publish.yml@2a53e6fde68e2ae0ac960d4449d01fd2d6f765f3 # master
     with:
       s3-path: 'media-agents/browser/caf'
       file-to-upload: 'dist/umd/newrelic-video-caf.min.js'
