@@ -8,6 +8,7 @@ permissions:
   contents: write      # video-core-js creates the GitHub Release on behalf of this repo
   id-token: write      # npm Trusted Publishing + attestation OIDC
   attestations: write  # actions/attest-build-provenance
+  actions: write       # dispatch release-notes-docs-pr.yml after publish
 
 jobs:
   build-and-publish:
