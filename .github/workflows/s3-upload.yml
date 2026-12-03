@@ -24,7 +24,6 @@ permissions:
 jobs:
   upload:
     name: Upload to S3
-    environment: s3-publish
     uses: newrelic/video-core-js/.github/workflows/s3-upload.yml@620928f431a7f58f3fa1c5496fe079211929620a # master
     with:
       release-tag: ${{ inputs.release-tag }}
