@@ -1,3 +1,28 @@
+## [5.1.0](https://github.com/newrelic/video-caf-js/compare/v5.0.1...v5.1.0) (2026-12-03)
+- **New feature: add ad playback events, getters, and bitrate duck-typing**
+- **New feature: add CAFDaiTracker stream and ad-break event handling**
+- **New feature: export CAFDaiTracker from package entry points**
+- **Bug fix: report liveness from the receiver's live seekable range**
+- **Bug fix: contain the two call sites that assumed our own ads-tracker interface**
+- **Bug fix: close ad transitions before the ad ends; retract the earlier fix**
+- **Bug fix: close an open ad break when a stream is replaced mid-break**
+- **Bug fix: construct StreamManager lazily on first LOAD, not eagerly**
+- **Bug fix: correct CAFDaiTracker against the real IMA DAI SDK surface**
+- **Bug fix: exclude stitched ad time from the content playhead and duration**
+- **Bug fix: expose CAFDaiTracker to UMD consumers**
+- **Bug fix: fix review findings — teardown ordering, unguarded clock, HLS sample**
+- **Bug fix: let a real AD_BREAK_STARTED own a period-opened break**
+- **Bug fix: make the CAF DAI sample actually run**
+- **Bug fix: register StreamManager listeners via this.player, not a not-yet-set field**
+- **Bug fix: report live ad events, and stop leaking QoE transitions**
+- **Bug fix: report trackerName 'dai-ads' and read the receiver's stream type**
+- **Bug fix: stop a handler exception reaching the IMA SDK dispatch**
+- **Bug fix: stop ad attributes leaking into the content error event**
+- **Bug fix: stop content telemetry running during the pre-roll**
+- **Bug fix: make closingTracker disposed-aware; pin forwardDaiMetadata's non-idempotence**
+- **Bug fix: remove the listeners actually registered; warn on a missing playerManager**
+- **Bug fix: send adQuartile and adSkipped on DAI ad events**
+
 ## [5.0.1](https://github.com/newrelic/video-caf-js/compare/v5.0.0...v5.0.1) (2026-10-30)
 
 ### Improvements
