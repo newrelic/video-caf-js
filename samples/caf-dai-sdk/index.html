@@ -1,0 +1,130 @@
+<html>
+<head>
+    <!--
+      SBS-style receiver: IMA DAI SDK *for CAF* (cast_dai.js) with the DEFAULT
+      CAFAdsTracker — no setAdsTracker(). The CAF DAI SDK registers its ad
+      breaks as CAF breaks, so CAF fires BREAK_STARTED/BREAK_ENDED and the
+      default ads tracker reports them, which is what SBS runs in production.
+
+      Every CAF, IMA and New Relic event is collected in window.__log, in the
+      order it arrived, with the playhead at that moment.
+
+      Run it in the Chromecast Device Emulator (see DEVELOPING.md):
+        npm run build
+        cde start samples/caf-dai-sdk/scenario.json
+        then serve the repo root and open samples/caf-dai-sdk/index.html
+    -->
+
+    <!-- Chromecast Device Emulator polyfill (local testing only) -->
+    <script src="https://unpkg.com/chromecast-device-emulator/dist/receiver-utils.min.js"></script>
+
+    <!-- New Relic Video -->
+    <script src="../../dist/umd/newrelic-video-caf.min.js"></script>
+
+    <!-- CAF Receiver SDK -->
+    <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+
+    <!-- IMA DAI SDK for CAF — NOT ima3_dai.js, which samples/dai uses -->
+    <script src="https://imasdk.googleapis.com/js/sdkloader/cast_dai.js"></script>
+</head>
+<body>
+    <cast-media-player></cast-media-player>
+    <script>
+
+    const T0 = performance.now();
+    window.__log = [];
+    const playerManager = cast.framework.CastReceiverContext.getInstance().getPlayerManager();
+
+    function now() { return +((performance.now() - T0) / 1000).toFixed(3); }
+    function currentTime() {
+        try { return +playerManager.getCurrentTimeSec().toFixed(3); } catch (e) { return null; }
+    }
+    function record(src, type, extra) {
+        const entry = { t: now(), src, type, ct: currentTime(), ...extra };
+        window.__log.push(entry);
+        console.log('[sample]', JSON.stringify(entry));
+    }
+    function breaksSnapshot() {
+        try {
+            return (playerManager.getBreakManager().getBreaks() || []).map(b => ({
+                id: b.id, position: b.position, duration: b.duration,
+                isEmbedded: b.isEmbedded, isWatched: b.isWatched, clips: b.breakClipIds
+            }));
+        } catch (e) { return 'error: ' + e.message; }
+    }
+
+    const receiverContext = cast.framework.CastReceiverContext.getInstance();
+    // Retrieve these credentials by following the Streaming Video & Ads onboarding steps in New Relic Browser (one.newrelic.com)
+    const tracker = new CAFTracker(receiverContext, {
+        info: {
+            licenseKey:    "YOUR_LICENSE_KEY",
+            beacon:        "YOUR_BEACON_URL",
+            applicationID: "YOUR_APP_ID"
+        }
+    });
+    record('sample', 'TRACKER', { trackerVersion: tracker.getTrackerVersion() });
+
+    // Everything the tracker emits — ad events come through the content
+    // tracker's sendVideoAdAction, so one listener sees both.
+    tracker.on('*', (e) => {
+        const d = e.data || {};
+        record('nr', e.type, {
+            adPosition: d.adPosition, timeSinceRequested: d.timeSinceRequested,
+            contentPlayhead: d.contentPlayhead
+        });
+    });
+
+    // Raw CAF events, in the order CAF delivers them.
+    const ET = cast.framework.events.EventType;
+    let ticks = 0;
+    [ET.PLAYER_LOADING, ET.PLAYER_LOAD_COMPLETE, ET.PLAYING, ET.PAUSE, ET.BUFFERING,
+     ET.BREAK_STARTED, ET.BREAK_ENDED, ET.BREAK_CLIP_LOADING, ET.BREAK_CLIP_STARTED,
+     ET.BREAK_CLIP_ENDED, ET.MEDIA_FINISHED, ET.ERROR, ET.TIME_UPDATE].forEach(type => {
+        playerManager.addEventListener(type, (ev) => {
+            if (type === ET.TIME_UPDATE) {
+                // Every tick until content starts, then 1 in 20.
+                if (ticks++ % 20 !== 0 && window.__log.some(x => x.type === 'CONTENT_START')) return;
+                record('caf', type, {});
+                return;
+            }
+            const extra = { breakId: ev.breakId, breakClipId: ev.breakClipId };
+            if (type === ET.PLAYER_LOAD_COMPLETE || type === ET.PLAYING
+                || type === ET.BREAK_STARTED || type === ET.BREAK_ENDED) {
+                extra.breaks = breaksSnapshot();
+            }
+            if (type === ET.ERROR) extra.error = ev.detailedErrorCode + ' ' + ev.reason;
+            record('caf', type, extra);
+        });
+    });
+
+    // IMA DAI SDK for CAF, as in Google's CAF DAI guide. DASH because DAI's HLS
+    // output does not play under the emulator's Shaka build (see README).
+    const streamManager = new google.ima.cast.dai.api.StreamManager();
+    const SE = google.ima.cast.dai.api.StreamEvent.Type;
+    Object.values(SE).forEach(type => {
+        streamManager.addEventListener(type, () => record('ima', type, {}));
+    });
+
+    playerManager.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, (request) => {
+        const streamRequest = new google.ima.cast.dai.api.VODStreamRequest();
+        streamRequest.contentSourceId = '2559737';
+        streamRequest.videoId = 'tos-dash';
+        streamRequest.format = google.ima.cast.dai.api.StreamRequest.StreamFormat.DASH;
+        return streamManager.requestStream(request, streamRequest).then((req) => {
+            record('sample', 'STREAM_REQUESTED', {
+                contentUrl: req.media.contentUrl,
+                breaksOnLoadRequest: (req.media.breaks || []).map(b => ({
+                    id: b.id, position: b.position, duration: b.duration
+                }))
+            });
+            return req;
+        }).catch((error) => {
+            record('sample', 'STREAM_REQUEST_FAILED', { error: String(error) });
+            return request;
+        });
+    });
+
+    receiverContext.start();
+    </script>
+</body>
+</html>
