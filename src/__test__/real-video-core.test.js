@@ -193,3 +193,281 @@ describe('real video-core gating — an open ad transition at ad end', () => {
     expect(count('AD_SEEK_START')).toBe(count('AD_SEEK_END'));
   });
 });
+
+/**
+ * NR-658820 (SBS production). Under SSAI the pre-roll -> content boundary is
+ * seamless inside one stitched stream: CAF fires PLAYING once, on the first
+ * frame — inside the pre-roll, where the content guard rightly drops it — and
+ * never again. goStart() is once-per-view and nothing retried it, so the view
+ * lost CONTENT_START (observed: 77 minutes late), every heartbeat (the timer
+ * starts in sendStart), and mid-roll adPosition (video-core's fallback reads
+ * the parent's isStarted, so every mid-roll before the late start said 'pre').
+ */
+describe('real video-core gating — CONTENT_START after a seamless pre-roll', () => {
+  function emittingPlayerManager() {
+    const listeners = {};
+    const pm = {
+      time: 0,
+      addEventListener: (t, cb) => { (listeners[t] = listeners[t] || []).push(cb); },
+      removeEventListener: (t, cb) => {
+        listeners[t] = (listeners[t] || []).filter((f) => f !== cb);
+      },
+      emit: (t, e = {}) => (listeners[t] || []).slice().forEach((cb) => cb(e)),
+      getCurrentTimeSec: () => pm.time, getDurationSec: () => 600,
+      getStats: () => ({ streamBandwidth: 512000 }),
+      getPlayerState: () => 'PLAYING', getLiveSeekableRange: () => null,
+      getPlaybackRate: () => 1, getPreferredTextLanguage: () => 'en',
+      getMediaInformation: () => ({}),
+      // What the IMA DAI SDK for CAF registers with CAF at load. Empty unless a
+      // test sets it, which is the no-breaks-known fallback.
+      breaks: [],
+      clips: {},
+      getBreakManager: () => ({
+        getBreaks: () => pm.breaks,
+        getBreakClipById: (id) => pm.clips[id] ??
+          ({ id, title: 'Advertisement', duration: 30, contentId: id }),
+      }),
+    };
+    return pm;
+  }
+
+  // CAF ticks TIME_UPDATE while anything — ad or content — is playing.
+  function tick(pm, toSec) {
+    pm.time = toSec;
+    pm.emit('timeUpdate', { currentMediaTime: toSec });
+  }
+
+  // A CAF-native break, in the order the SBS export shows: PLAYING lands
+  // inside the pre-roll, never after it.
+  function csaiBreak(pm, id, { playingInside = false } = {}) {
+    pm.emit('breakStarted', { breakId: id });
+    pm.emit('breakClipLoading', { breakClipId: `${id}_ad1` });
+    if (playingInside) pm.emit('playing');
+    pm.emit('breakClipStarted', { breakClipId: `${id}_ad1` });
+    tick(pm, pm.time + 15);
+    pm.emit('breakClipEnded', { breakClipId: `${id}_ad1` });
+    pm.emit('breakEnded', { breakId: id });
+  }
+
+  function csaiRig() {
+    const pm = emittingPlayerManager();
+    const content = new CAFTracker(
+      { getPlayerManager: () => pm, getSenders: () => [] }, { info: {} }
+    );
+    const emitted = [];
+    content.on('*', (e) => emitted.push({ type: e.type, adPosition: e.data?.adPosition }));
+    const types = () => emitted.map((e) => e.type);
+    return { pm, content, emitted, types };
+  }
+
+  it('emits CONTENT_START on the first content tick after a CAF pre-roll', () => {
+    const { pm, types } = csaiRig();
+
+    pm.emit('playerLoading');
+    csaiBreak(pm, 'b0', { playingInside: true });
+    tick(pm, 16);
+
+    expect(types().filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+    expect(types().indexOf('CONTENT_START')).toBeGreaterThan(types().indexOf('AD_BREAK_END'));
+  });
+
+  it('tags a mid-roll after a seamless pre-roll as mid, not pre', () => {
+    const { pm, emitted } = csaiRig();
+
+    pm.emit('playerLoading');
+    csaiBreak(pm, 'b0', { playingInside: true });
+    tick(pm, 16);
+    tick(pm, 120);
+    csaiBreak(pm, 'b120');
+
+    const positions = emitted.filter((e) => e.type === 'AD_START').map((e) => e.adPosition);
+    expect(positions).toEqual(['pre', 'mid']);
+  });
+
+  it('does not start content from ticks inside the break', () => {
+    // The guard on the new path: an ad clip's own TIME_UPDATE must not report
+    // CONTENT_START, or startup time is measured to the ad.
+    const { pm, types } = csaiRig();
+
+    pm.emit('playerLoading');
+    pm.emit('breakStarted', { breakId: 'b0' });
+    pm.emit('breakClipLoading', { breakClipId: 'b0_ad1' });
+    pm.emit('breakClipStarted', { breakClipId: 'b0_ad1' });
+    tick(pm, 5);
+    tick(pm, 10);
+
+    expect(types()).not.toContain('CONTENT_START');
+  });
+
+  it('emits CONTENT_START after a seamless DAI pre-roll known from cue points', () => {
+    const pm = emittingPlayerManager();
+    const content = new CAFTracker(
+      { getPlayerManager: () => pm, getSenders: () => [] }, { info: {} }
+    );
+    const sm = streamManager();
+    content.setAdsTracker(new CAFDaiTracker(sm, { playerManager: pm, contentTracker: content }));
+    const emitted = [];
+    content.on('*', (e) => emitted.push(e.type));
+
+    pm.emit('playerLoading');
+    sm.emit(SE.CUEPOINTS_CHANGED, {
+      getStreamData: () => ({ cuepoints: [{ start: 0, end: 10, played: false }] }),
+    });
+    pm.emit('playing');
+    sm.emit(SE.AD_BREAK_STARTED, {});
+    sm.emit(SE.STARTED, { getAd: () => ad('pre1') });
+    tick(pm, 5);
+    sm.emit(SE.COMPLETE, {});
+    sm.emit(SE.AD_BREAK_ENDED, {});
+    tick(pm, 11);
+
+    expect(emitted.filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+    expect(emitted.indexOf('CONTENT_START')).toBeGreaterThan(emitted.indexOf('AD_BREAK_END'));
+  });
+
+  // The break window: CAF's own break list, registered by the IMA DAI SDK at
+  // load, tells the tracker where the ads are before BREAK_STARTED announces
+  // one. The SBS receiver log (cast-receiver-1796597030456.log) shows why that
+  // matters: PLAYING at 16.810, a single TIME_UPDATE at 18.282, and only then
+  // BREAK_STARTED at 18.304 — the pre-roll was on screen for 1.5 s with no
+  // break open, so PLAYING reported CONTENT_START inside the ad.
+  const preRoll = { id: 'b0', position: 0, duration: 15, breakClipIds: ['b0_ad1'], isWatched: false };
+
+  it('holds CONTENT_START until after the pre-roll when PLAYING beats BREAK_STARTED', () => {
+    const { pm, emitted, types } = csaiRig();
+    pm.breaks = [preRoll];
+
+    // The receiver log's order, verbatim.
+    pm.emit('playerLoading');
+    pm.emit('playing');
+    tick(pm, 0.5);
+    pm.emit('breakStarted', { breakId: 'b0' });
+    pm.emit('breakClipLoading', { breakClipId: 'b0_ad1' });
+    pm.emit('breakClipStarted', { breakClipId: 'b0_ad1' });
+    tick(pm, 14.9);
+    pm.emit('breakClipEnded', { breakClipId: 'b0_ad1' });
+    pm.emit('breakEnded', { breakId: 'b0' });
+    tick(pm, 15.2);
+
+    expect(types().filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+    expect(types().indexOf('CONTENT_START')).toBeGreaterThan(types().indexOf('AD_BREAK_END'));
+    expect(emitted.find((e) => e.type === 'AD_START').adPosition).toBe('pre');
+  });
+
+  it('does not start content from a tick inside a known window before BREAK_STARTED', () => {
+    const { pm, types } = csaiRig();
+    pm.breaks = [preRoll];
+
+    pm.emit('playerLoading');
+    tick(pm, 0.5);
+
+    expect(types()).not.toContain('CONTENT_START');
+  });
+
+  // The window only holds CONTENT_START back. Everything else keeps waiting for
+  // BREAK_STARTED: under the IMA DAI SDK for CAF the stitched stream's metadata
+  // loads at playhead 0, inside the pre-roll's window, and routing it to the
+  // ads tracker — which has no ad requested yet — lost DOWNLOAD outright
+  // (measured in the Chromecast Device Emulator against cast_dai.js).
+  it('reports DOWNLOAD when the metadata loads inside a pre-roll window', () => {
+    const { pm, types } = csaiRig();
+    pm.breaks = [preRoll];
+
+    pm.emit('playerLoading');
+    pm.emit('loadedMetadata');
+
+    expect(types()).toContain('DOWNLOAD');
+  });
+
+  it('reports startup buffering as content until BREAK_STARTED', () => {
+    const { pm, types } = csaiRig();
+    pm.breaks = [preRoll];
+
+    pm.emit('playerLoading');
+    pm.emit('buffering', { isBuffering: true });
+
+    expect(types()).toContain('CONTENT_BUFFER_START');
+  });
+
+  it('sizes a window from its clips when the break carries no duration', () => {
+    const { pm, types } = csaiRig();
+    pm.breaks = [{ id: 'b0', position: 0, breakClipIds: ['b0_ad1', 'b0_ad2'], isWatched: false }];
+    pm.clips = { b0_ad1: { id: 'b0_ad1', duration: 6 }, b0_ad2: { id: 'b0_ad2', duration: 6 } };
+
+    pm.emit('playerLoading');
+    tick(pm, 11);
+    expect(types()).not.toContain('CONTENT_START');
+
+    tick(pm, 12.5);
+    expect(types()).toContain('CONTENT_START');
+  });
+
+  it('does not treat a break that has already played as a window', () => {
+    // Resuming a VOD, or seeking back over a watched pre-roll, gets no fresh ad
+    // telemetry — suppressing content there would lose it outright.
+    const { pm, types } = csaiRig();
+    pm.breaks = [{ ...preRoll, isWatched: true }];
+
+    pm.emit('playerLoading');
+    tick(pm, 5);
+    pm.emit('playing');
+
+    expect(types()).toContain('CONTENT_START');
+  });
+
+  it('stops treating a break as a window once it has ended, even if CAF never marks it watched', () => {
+    const { pm, types } = csaiRig();
+    pm.breaks = [{ ...preRoll, duration: 20 }];   // registered longer than it played
+
+    pm.emit('playerLoading');
+    pm.emit('playing');
+    csaiBreak(pm, 'b0');
+    tick(pm, 15.2);                               // still inside the stale window
+
+    expect(types().filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+  });
+
+  it('starts content on PLAYING as before when the stream has no ads', () => {
+    const { pm, types } = csaiRig();
+
+    pm.emit('playerLoading');
+    pm.emit('playing');
+    const atPlaying = types().length;
+    tick(pm, 1);
+    tick(pm, 2);
+
+    expect(types()).toEqual(['CONTENT_REQUEST', 'CONTENT_START']);
+    expect(types()).toHaveLength(atPlaying);
+  });
+
+  it('falls back to the announced break when CAF exposes no break list', () => {
+    const { pm, types } = csaiRig();
+    pm.getBreakManager = () => ({ getBreakClipById: (id) => ({ id, duration: 15 }) });
+
+    pm.emit('playerLoading');
+    csaiBreak(pm, 'b0', { playingInside: true });
+    tick(pm, 16);
+
+    expect(types().filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+    expect(types().indexOf('CONTENT_START')).toBeGreaterThan(types().indexOf('AD_BREAK_END'));
+  });
+
+  it('forgets ended breaks when the next media item loads', () => {
+    // CAF break ids are per media item ('b0' is every pre-roll), so an ended
+    // break carried over would hide the next item's pre-roll.
+    const { pm, content, types } = csaiRig();
+    pm.breaks = [preRoll];
+    pm.emit('playerLoading');
+    csaiBreak(pm, 'b0', { playingInside: true });
+    tick(pm, 15.2);
+    content.sendEnd();
+
+    pm.time = 0;
+    pm.emit('playerLoading');
+    pm.emit('playing');
+    tick(pm, 0.5);
+
+    expect(types().filter((t) => t === 'CONTENT_START')).toHaveLength(1);
+  });
+});
+

@@ -45,6 +45,7 @@ export default class CAFTracker extends nrvideo.VideoTracker {
       [ET.ERROR]: (event) => this.onError(event),
       [ET.MEDIA_STATUS]: (event) => this.onMediaStatus(event),
       [ET.MEDIA_FINISHED]: (event) => this.onMediaFinished(event),
+      [ET.TIME_UPDATE]: (event) => this.onTimeUpdate(event),
     };
 
     Object.entries(this.eventHandlers).forEach(([type, handler]) =>
@@ -100,6 +101,18 @@ export default class CAFTracker extends nrvideo.VideoTracker {
       return this.adsTracker.getCurrentAdBreak() != null
     }
     return !!this.adsTracker.state?.isAdBreak
+  }
+
+  /**
+   * isAdsTrackerActive(), plus a break CAF has registered but not announced.
+   * Gates CONTENT_START only: under the IMA DAI SDK for CAF, PLAYING arrives
+   * inside the pre-roll before BREAK_STARTED. Every other event keeps routing
+   * on isAdsTrackerActive() — see CAFAdsTracker.isInBreakWindow().
+   */
+  isContentStartBlocked () {
+    if (this.isAdsTrackerActive()) return true
+    return typeof this.adsTracker?.isInBreakWindow === 'function' &&
+      this.adsTracker.isInBreakWindow()
   }
 
   /**
@@ -447,7 +460,34 @@ export default class CAFTracker extends nrvideo.VideoTracker {
   }
 
   onPlaying (ev) {
-    if (!this.isAdsTrackerActive()) {
+    if (!this.isContentStartBlocked()) {
+      this.sendStart()
+    }
+  }
+
+  /**
+   * The recovery path for CONTENT_START, which onPlaying alone would LOSE for
+   * the whole view rather than defer.
+   *
+   * Under SSAI the pre-roll -> content boundary is seamless inside one stitched
+   * stream: CAF fires PLAYING once, on the first frame — inside the pre-roll,
+   * where the guard above drops it — and never again. video-core's goStart() is
+   * once-per-view and nothing retried it, so SBS production saw CONTENT_START
+   * 77 minutes late, no heartbeats until then (the timer starts in sendStart),
+   * and every earlier mid-roll tagged 'pre' (video-core's adPosition fallback
+   * reads this tracker's isStarted). TIME_UPDATE keeps ticking, so the first
+   * content tick after the break recovers the start.
+   *
+   * Same pattern as the dash.js tracker's onTimeUpdated. onPlaying still
+   * reports the start when no break is in progress, and video-core gates every
+   * later call on isStarted, so a session without ads keeps its timing.
+   */
+  onTimeUpdate (ev) {
+    // Ticks arrive ~4 times a second for the whole view; once started there is
+    // nothing left to recover, so skip the ad check entirely.
+    if (this.state.isStarted) return
+    if (this.isContentStartBlocked()) return
+    if (this.getPlayhead() > 0) {
       this.sendStart()
     }
   }

@@ -370,7 +370,8 @@ describe('CAFTracker — ads-activity predicates', () => {
 
   // The CSAI path. A CAFAdsTracker has neither accessor, so removing this arm
   // would turn every CSAI break into "no ad playing" and route the whole break
-  // to content.
+  // to content. (Its break window is deliberately not an accessor: it gates
+  // CONTENT_START only, through isContentStartBlocked().)
   it("falls back to the CSAI tracker's isAdBreak flag", () => {
     const tracker = contentTracker();
     expect(tracker.adsTracker).toBeInstanceOf(CAFAdsTracker);
